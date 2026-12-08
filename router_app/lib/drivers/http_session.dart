@@ -1,14 +1,23 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:http/http.dart' as http;
+import 'package:http/io_client.dart';
 
 /// عميل HTTP بسيط بيحفظ الكوكيز (الراوترات بتعتمد على كوكي الجلسة).
 class HttpSession {
-  HttpSession(this.baseUrl);
+  HttpSession(this.baseUrl) {
+    // الراوتر بيستخدم https بشهادة موقّعة منه هو (self-signed)، فبنقبلها
+    // للراوتر نفسه بس، مش لأي موقع تاني.
+    final routerHost = Uri.parse(baseUrl).host;
+    _client = IOClient(HttpClient()
+      ..connectionTimeout = _timeout
+      ..badCertificateCallback = (cert, host, port) => host == routerHost);
+  }
 
   final String baseUrl;
-  final http.Client _client = http.Client();
+  late final http.Client _client;
   final Map<String, String> cookies = {};
   static const _timeout = Duration(seconds: 10);
 

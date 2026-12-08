@@ -6,7 +6,7 @@ import '../models/net_device.dart';
 import 'http_session.dart';
 import 'router_driver.dart';
 
-/// روابط صفحات راوتر هواوي (HG8145V5 / HG8245 / DN8245 من WE).
+/// روابط صفحات راوتر هواوي (DN8245V / HG8145V5 / HG8245 من WE).
 ///
 /// لو حاجة مش شغالة على الفيرموير بتاعك: افتح 192.168.1.1 من كروم على
 /// الكمبيوتر، اضغط F12 ← Network، اعمل الحركة من الصفحة (مثلاً إضافة MAC
@@ -39,12 +39,14 @@ class HuaweiEndpoints {
 }
 
 class HuaweiDriver implements RouterDriver {
-  HuaweiDriver(String host) : _s = HttpSession('http://$host');
+  /// [host] ممكن يكون عنوان بس (192.168.1.1) أو رابط كامل (https://192.168.1.1).
+  HuaweiDriver(String host)
+      : _s = HttpSession(host.contains('://') ? host : 'http://$host');
 
   final HttpSession _s;
 
   @override
-  String get modelName => 'Huawei (HG8145V5 / HG8245)';
+  String get modelName => 'Huawei (DN8245V / HG8145V5)';
 
   static final _macRe = RegExp(r'([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}');
   static final _ipRe = RegExp(r'^\d{1,3}(\.\d{1,3}){3}$');

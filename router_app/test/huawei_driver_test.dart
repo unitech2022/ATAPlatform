@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:we_router_app/drivers/detect.dart';
 import 'package:we_router_app/drivers/huawei_driver.dart';
 import 'package:we_router_app/drivers/router_driver.dart';
 
@@ -12,9 +13,17 @@ class FakeState {
   final enabled = <String>{};
 }
 
-Future<HttpServer> fakeHuawei(FakeState st, {bool lanFilter = true}) async {
+Future<HttpServer> fakeHuawei(FakeState st, {bool lanFilter = true, bool https = false}) async {
   final blocked = st.wlan;
-  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  // شهادة self-signed للاختبار بس (زي اللي الراوتر الحقيقي بيستخدمها).
+  final server = https
+      ? await HttpServer.bindSecure(
+          InternetAddress.loopbackIPv4,
+          0,
+          SecurityContext()
+            ..useCertificateChain('test/fixtures/test_cert.pem')
+            ..usePrivateKey('test/fixtures/test_key.pem'))
+      : await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   server.listen((req) async {
     final body = await utf8.decoder.bind(req).join();
     final form = Uri.splitQueryString(body);
@@ -22,7 +31,9 @@ Future<HttpServer> fakeHuawei(FakeState st, {bool lanFilter = true}) async {
     final loggedIn = cookie.contains('sid=abc');
     final res = req.response;
     final path = req.uri.path;
-    if (path == '/asp/GetRandCount.asp') {
+    if (path == '/') {
+      res.write('<title>HUAWEI DN8245V</title>');
+    } else if (path == '/asp/GetRandCount.asp') {
       res.write('﻿tok123');
     } else if (path == '/login.cgi') {
       if (form['UserName'] == 'admin' &&
@@ -123,6 +134,27 @@ void main() {
             .having((e) => e.message, 'message', contains('واي فاي الراوتر بس'))));
     expect(st.wlan, ['A4:5E:60:11:22:33']);
     expect(await d.blockedMacs(), {'A4:5E:60:11:22:33'});
+    await server.close(force: true);
+  });
+
+  test('https router with self-signed certificate (DN8245V)', () async {
+    final st = FakeState();
+    final server = await fakeHuawei(st, https: true);
+    // المستخدم بيكتب العنوان بس، والتطبيق بيجرب https الأول.
+    final d = await detectRouter('127.0.0.1:${server.port}');
+    expect(d, isA<HuaweiDriver>());
+    await d.login('admin', 'secret');
+    expect((await d.connectedDevices()).length, 2);
+    await d.block('A4:5E:60:11:22:33');
+    expect(st.lan, ['A4:5E:60:11:22:33']);
+    await server.close(force: true);
+  });
+
+  test('old http router is still detected', () async {
+    final server = await fakeHuawei(FakeState());
+    final d = await detectRouter('127.0.0.1:${server.port}');
+    await d.login('admin', 'secret');
+    expect((await d.connectedDevices()).length, 2);
     await server.close(force: true);
   });
 }

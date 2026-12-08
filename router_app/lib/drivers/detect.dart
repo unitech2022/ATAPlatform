@@ -7,22 +7,35 @@ import 'router_driver.dart';
 Future<RouterDriver> detectRouter(String host) async {
   if (host.trim().toLowerCase() == 'demo') return DemoDriver();
 
-  final s = HttpSession('http://$host');
-  String page;
-  try {
-    page = (await s.get('/')).toLowerCase();
-  } catch (_) {
+  host = host.trim().replaceFirst(RegExp(r'/+$'), '');
+  // راوترات WE الجديدة (زي DN8245V) بتشتغل https، والقديمة http.
+  final candidates =
+      host.contains('://') ? [host] : ['https://$host', 'http://$host'];
+  String? page;
+  var baseUrl = candidates.first;
+  for (final url in candidates) {
+    final s = HttpSession(url);
+    try {
+      page = (await s.get('/')).toLowerCase();
+      baseUrl = url;
+      break;
+    } catch (_) {
+      // نجرب اللي بعده.
+    } finally {
+      s.close();
+    }
+  }
+  if (page == null) {
     throw RouterException(
         'مش لاقي الراوتر على $host.\nاتأكد إن الموبايل متصل بواي فاي البيت.');
-  } finally {
-    s.close();
   }
 
   if (page.contains('huawei') ||
       page.contains('getrandcount') ||
+      page.contains('dn8245') ||
       page.contains('hg8145') ||
       page.contains('hg8245')) {
-    return HuaweiDriver(host);
+    return HuaweiDriver(baseUrl);
   }
   if (page.contains('zte') || page.contains('_type=logindata')) {
     throw RouterException(
@@ -33,5 +46,5 @@ Future<RouterDriver> detectRouter(String host) async {
         'الراوتر ده TP-Link. لسه مش مدعوم في التطبيق — ابعتلي الموديل وهضيفه.');
   }
   // مش متأكدين: نجرب هواوي لأنه الأشهر مع WE.
-  return HuaweiDriver(host);
+  return HuaweiDriver(baseUrl);
 }
