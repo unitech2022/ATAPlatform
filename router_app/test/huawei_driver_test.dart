@@ -6,8 +6,14 @@ import 'package:we_router_app/drivers/huawei_driver.dart';
 import 'package:we_router_app/drivers/router_driver.dart';
 
 /// سيرفر بيقلّد راوتر هواوي HG8145V5 عشان نختبر الكود من غير راوتر حقيقي.
-Future<HttpServer> fakeHuawei() async {
-  final blocked = <String>[];
+class FakeState {
+  final wlan = <String>[];
+  final lan = <String>[];
+  final enabled = <String>{};
+}
+
+Future<HttpServer> fakeHuawei(FakeState st, {bool lanFilter = true}) async {
+  final blocked = st.wlan;
   final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
   server.listen((req) async {
     final body = await utf8.decoder.bind(req).join();
@@ -37,13 +43,30 @@ null);''');
       for (var i = 0; i < blocked.length; i++) {
         res.write('new stMacFilter("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.X_HW_WlanMacFilter.${i + 1}","${blocked[i]}"),\n');
       }
+    } else if (path == '/html/bbsp/macfilter/macfilter.asp') {
+      if (!lanFilter) {
+        res.statusCode = 404;
+      } else {
+        res.write('<input type="hidden" name="onttoken" id="hwonttoken" value="act999">\n');
+        for (var i = 0; i < st.lan.length; i++) {
+          res.write('new stMacFilter("InternetGatewayDevice.X_HW_Security.MacFilter.${i + 1}","${st.lan[i]}"),\n');
+        }
+      }
+    } else if (path == '/set.cgi') {
+      if (lanFilter) expect(form['x.X_HW_Token'], 'act999');
+      st.enabled.addAll(form.keys.where((k) => k.endsWith('FilterRight')));
     } else if (path == '/addcfg.cgi') {
-      expect(form['x.X_HW_Token'], 'act999');
-      if (req.uri.queryParameters['x']!.contains('WLANConfiguration.1.')) {
-        blocked.add(form['x.SourceMACAddress']!);
+      if (lanFilter) expect(form['x.X_HW_Token'], 'act999');
+      final x = req.uri.queryParameters['x']!;
+      if (x.contains('WLANConfiguration.1.')) blocked.add(form['x.SourceMACAddress']!);
+      if (x == 'InternetGatewayDevice.X_HW_Security.MacFilter' && lanFilter) {
+        st.lan.add(form['x.SourceMACAddress']!);
       }
     } else if (path == '/del.cgi') {
-      blocked.removeWhere((m) => form.keys.any((k) => k.endsWith('MacFilter.${blocked.indexOf(m) + 1}')));
+      if (lanFilter) expect(form['x.X_HW_Token'], 'act999');
+      final key = form.keys.firstWhere((k) => k.startsWith('InternetGatewayDevice'));
+      final list = key.contains('X_HW_Security') ? st.lan : st.wlan;
+      list.removeAt(int.parse(key.split('.').last) - 1);
     }
     await res.close();
   });
@@ -52,7 +75,8 @@ null);''');
 
 void main() {
   test('login, list devices, block and unblock', () async {
-    final server = await fakeHuawei();
+    final st = FakeState();
+    final server = await fakeHuawei(st);
     final d = HuaweiDriver('127.0.0.1:${server.port}');
 
     await expectLater(d.login('admin', 'wrong'), throwsA(isA<RouterException>()));
@@ -70,9 +94,35 @@ void main() {
     expect(await d.blockedMacs(), isEmpty);
     await d.block('a4-5e-60-11-22-33');
     expect(await d.blockedMacs(), {'A4:5E:60:11:22:33'});
-    await d.unblock('A4:5E:60:11:22:33');
-    expect(await d.blockedMacs(), isEmpty);
+    // اتحظر من النت كله ومن الواي فاي، والفلترين اشتغلوا.
+    expect(st.lan, ['A4:5E:60:11:22:33']);
+    expect(st.wlan, ['A4:5E:60:11:22:33']);
+    expect(st.enabled, {'x.MacFilterRight', 'x.WlanMacFilterRight'});
 
+    // حظر جهاز تاني، وفك حظر الأول بس.
+    await d.block('00:1A:2B:77:88:99');
+    await d.unblock('A4:5E:60:11:22:33');
+    expect(await d.blockedMacs(), {'00:1A:2B:77:88:99'});
+    expect(st.lan, ['00:1A:2B:77:88:99']);
+    await d.unblock('00:1A:2B:77:88:99');
+    expect(await d.blockedMacs(), isEmpty);
+    expect(st.lan, isEmpty);
+
+    await server.close(force: true);
+  });
+
+  test('router without internet MAC filter: blocks Wi-Fi and warns', () async {
+    final st = FakeState();
+    final server = await fakeHuawei(st, lanFilter: false);
+    final d = HuaweiDriver('127.0.0.1:${server.port}');
+    await d.login('admin', 'secret');
+
+    await expectLater(
+        d.block('A4:5E:60:11:22:33'),
+        throwsA(isA<RouterException>()
+            .having((e) => e.message, 'message', contains('واي فاي الراوتر بس'))));
+    expect(st.wlan, ['A4:5E:60:11:22:33']);
+    expect(await d.blockedMacs(), {'A4:5E:60:11:22:33'});
     await server.close(force: true);
   });
 }

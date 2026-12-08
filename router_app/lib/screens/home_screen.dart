@@ -330,7 +330,7 @@ class _DeviceTile extends StatelessWidget {
               ListTile(
                 leading: const Icon(Icons.block, color: Colors.red),
                 title: const Text('احظر الجهاز ده', style: TextStyle(color: Colors.red)),
-                subtitle: const Text('مش هيقدر يتصل بالواي فاي تاني'),
+                subtitle: const Text('هيتقطع عنه النت، حتى لو متصل من أكسس بوينت'),
                 onTap: () {
                   c.block(d);
                   Navigator.pop(ctx);

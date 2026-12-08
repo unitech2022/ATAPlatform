@@ -27,6 +27,12 @@ class HuaweiEndpoints {
   static String macFilterObject(int wlan) =>
       'InternetGatewayDevice.LANDevice.1.WLANConfiguration.$wlan.X_HW_WlanMacFilter';
 
+  /// فلتر MAC بتاع النت كله (Security ← MAC Filter): بيقطع النت عن الجهاز
+  /// مهما كان متصل منين (واي فاي الراوتر، أكسس بوينت، أو كابل).
+  static const lanFilterPage = '/html/bbsp/macfilter/macfilter.asp';
+  static const lanFilterRequestFile = 'html/bbsp/macfilter/macfilter.asp';
+  static const lanFilterObject = 'InternetGatewayDevice.X_HW_Security.MacFilter';
+
   static const securityObject = 'InternetGatewayDevice.X_HW_Security';
   static const rebootObject = 'InternetGatewayDevice.X_HW_DEBUG.SMP.DM.ResetBoard';
   static const rebootRequestFile = 'html/ssmp/devmanage/cmccdevicereset.asp';
@@ -77,8 +83,8 @@ class HuaweiDriver implements RouterDriver {
   }
 
   /// توكن الحماية اللي لازم يتبعت مع أي تعديل.
-  Future<String> _actionToken() async {
-    final page = await _s.get(HuaweiEndpoints.macFilterPage);
+  Future<String> _actionToken([String pagePath = HuaweiEndpoints.macFilterPage]) async {
+    final page = await _s.get(pagePath);
     final m = RegExp(r'''hwonttoken["']?\s+value=["']([^"']+)''').firstMatch(page) ??
         RegExp(r'''onttoken["']?\s*(?:value)?\s*[=:]\s*["']([^"']+)''').firstMatch(page);
     return m?.group(1) ?? await _randToken();
@@ -161,17 +167,32 @@ class HuaweiDriver implements RouterDriver {
     throw RouterException('مش قادر أقرا قائمة الأجهزة من الراوتر ده.');
   }
 
-  /// MAC ← المسار بتاعه في الراوتر (محتاجينه عشان نشيل الحظر).
-  Future<Map<String, List<String>>> _blockedEntries() async {
-    final body = await _s.get(HuaweiEndpoints.macFilterPage);
-    final result = <String, List<String>>{};
-    for (final f in _jsObjects(body)) {
-      final path = f.firstWhere(
-          (x) => x.startsWith('InternetGatewayDevice') && x.contains('MacFilter'),
-          orElse: () => '');
-      final mac = f.firstWhere((x) => _macRe.hasMatch(x), orElse: () => '');
-      if (path.isEmpty || mac.isEmpty) continue;
-      result.putIfAbsent(NetDevice.normalizeMac(mac), () => []).add(path);
+  /// MAC ← أماكنه في قوايم الحظر (محتاجينها عشان نشيل الحظر).
+  Future<Map<String, List<_FilterEntry>>> _blockedEntries() async {
+    final result = <String, List<_FilterEntry>>{};
+    final pages = {
+      HuaweiEndpoints.lanFilterPage: HuaweiEndpoints.lanFilterRequestFile,
+      HuaweiEndpoints.macFilterPage: HuaweiEndpoints.macFilterRequestFile,
+    };
+    for (final MapEntry(key: page, value: requestFile) in pages.entries) {
+      String body;
+      try {
+        body = await _s.get(page);
+      } catch (_) {
+        continue; // الصفحة مش موجودة في الموديل ده.
+      }
+      for (final f in _jsObjects(body)) {
+        final path = f.firstWhere(
+            (x) => x.startsWith('InternetGatewayDevice') && x.contains('MacFilter'),
+            orElse: () => '');
+        final mac = f.firstWhere((x) => _macRe.hasMatch(x), orElse: () => '');
+        if (path.isEmpty || mac.isEmpty) continue;
+        result.putIfAbsent(NetDevice.normalizeMac(mac), () => []).add(_FilterEntry(
+              path: path,
+              requestFile: requestFile,
+              internet: page == HuaweiEndpoints.lanFilterPage,
+            ));
+      }
     }
     return result;
   }
@@ -179,42 +200,68 @@ class HuaweiDriver implements RouterDriver {
   @override
   Future<Set<String>> blockedMacs() async => (await _blockedEntries()).keys.toSet();
 
+  /// بيحظر الجهاز من النت كله + من واي فاي الراوتر.
   @override
   Future<void> block(String mac) async {
     mac = NetDevice.normalizeMac(mac);
-    var token = await _actionToken();
-    // تشغيل فلتر الـ MAC على وضع "القائمة السوداء" (Blacklist).
-    await _s.post(
-      '/set.cgi?x=${HuaweiEndpoints.securityObject}'
-      '&RequestFile=${HuaweiEndpoints.macFilterRequestFile}',
-      {'x.WlanMacFilterRight': '1', 'x.WlanMacFilterPolicy': '0', 'x.X_HW_Token': token},
-    );
-    for (final wlan in HuaweiEndpoints.wlanIndexes) {
-      token = await _actionToken();
-      try {
-        await _s.post(
-          '/addcfg.cgi?x=${HuaweiEndpoints.macFilterObject(wlan)}'
+    final existing = (await _blockedEntries())[mac] ?? [];
+
+    // 1) الحظر من النت كله (بيشتغل حتى لو الجهاز على أكسس بوينت).
+    if (!existing.any((e) => e.internet)) {
+      await _tryPost(HuaweiEndpoints.lanFilterPage,
+          '/set.cgi?x=${HuaweiEndpoints.securityObject}'
+          '&RequestFile=${HuaweiEndpoints.lanFilterRequestFile}',
+          {'x.MacFilterRight': '1', 'x.MacFilterPolicy': '0'});
+      await _tryPost(HuaweiEndpoints.lanFilterPage,
+          '/addcfg.cgi?x=${HuaweiEndpoints.lanFilterObject}'
+          '&RequestFile=${HuaweiEndpoints.lanFilterRequestFile}',
+          {'x.SourceMACAddress': mac});
+    }
+
+    // 2) الحظر من واي فاي الراوتر (عشان ميقدرش يتصل أصلاً).
+    if (!existing.any((e) => !e.internet)) {
+      await _tryPost(HuaweiEndpoints.macFilterPage,
+          '/set.cgi?x=${HuaweiEndpoints.securityObject}'
           '&RequestFile=${HuaweiEndpoints.macFilterRequestFile}',
-          {'x.SourceMACAddress': mac, 'x.X_HW_Token': token},
-        );
-      } catch (_) {
+          {'x.WlanMacFilterRight': '1', 'x.WlanMacFilterPolicy': '0'});
+      for (final wlan in HuaweiEndpoints.wlanIndexes) {
         // شبكة 5GHz ممكن تكون مش موجودة في بعض الموديلات.
+        await _tryPost(HuaweiEndpoints.macFilterPage,
+            '/addcfg.cgi?x=${HuaweiEndpoints.macFilterObject(wlan)}'
+            '&RequestFile=${HuaweiEndpoints.macFilterRequestFile}',
+            {'x.SourceMACAddress': mac});
       }
     }
-    if (!(await blockedMacs()).contains(mac)) {
+
+    final now = (await _blockedEntries())[mac] ?? [];
+    if (now.isEmpty) {
       throw RouterException(
           'الراوتر مقبلش الحظر. ممكن الفيرموير مختلف — شوف ملف huawei_driver.dart.');
     }
+    if (!now.any((e) => e.internet)) {
+      throw RouterException(
+          'الجهاز اتحظر من واي فاي الراوتر بس. الحظر من النت كله مشتغلش على الراوتر ده، '
+          'فلو الجهاز متصل من أكسس بوينت هيفضل معاه نت.');
+    }
+  }
+
+  Future<void> _tryPost(String tokenPage, String path, Map<String, String> form) async {
+    try {
+      final token = await _actionToken(tokenPage);
+      await _s.post(path, {...form, 'x.X_HW_Token': token});
+    } catch (_) {}
   }
 
   @override
   Future<void> unblock(String mac) async {
-    final paths = (await _blockedEntries())[NetDevice.normalizeMac(mac)] ?? [];
-    for (final path in paths) {
-      final token = await _actionToken();
+    final entries = (await _blockedEntries())[NetDevice.normalizeMac(mac)] ?? [];
+    // بنمسح من الآخر للأول عشان أرقام العناصر متتغيرش.
+    for (final e in entries.reversed) {
+      final token = await _actionToken(
+          e.internet ? HuaweiEndpoints.lanFilterPage : HuaweiEndpoints.macFilterPage);
       await _s.post(
-        '/del.cgi?RequestFile=${HuaweiEndpoints.macFilterRequestFile}',
-        {path: '', 'x.X_HW_Token': token},
+        '/del.cgi?RequestFile=${e.requestFile}',
+        {e.path: '', 'x.X_HW_Token': token},
       );
     }
   }
@@ -236,4 +283,14 @@ class HuaweiDriver implements RouterDriver {
     } catch (_) {}
     _s.close();
   }
+}
+
+class _FilterEntry {
+  _FilterEntry({required this.path, required this.requestFile, required this.internet});
+
+  final String path;
+  final String requestFile;
+
+  /// true = حظر من النت كله، false = حظر من واي فاي الراوتر بس.
+  final bool internet;
 }
