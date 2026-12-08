@@ -15,7 +15,8 @@ class LoginScreen extends StatefulWidget {
 class _LoginScreenState extends State<LoginScreen> {
   late final _host = TextEditingController(text: widget.controller.host);
   late final _user = TextEditingController(text: widget.controller.username);
-  final _pass = TextEditingController();
+  late final _pass = TextEditingController(text: widget.controller.savedPassword ?? '');
+  late bool _remember = widget.controller.passwordSaved;
   bool _loading = false;
   bool _showPass = false;
   String? _error;
@@ -27,7 +28,8 @@ class _LoginScreenState extends State<LoginScreen> {
     });
     try {
       await widget.controller
-          .connect(demo ? 'demo' : _host.text, _user.text, _pass.text);
+          .connect(demo ? 'demo' : _host.text, _user.text, _pass.text,
+              remember: !demo && _remember);
     } on RouterException catch (e) {
       _error = e.message;
     } catch (e) {
@@ -98,6 +100,14 @@ class _LoginScreenState extends State<LoginScreen> {
                         onPressed: () => setState(() => _showPass = !_showPass),
                       ),
                     ),
+                  ),
+                  CheckboxListTile(
+                    value: _remember,
+                    onChanged: (v) => setState(() => _remember = v ?? false),
+                    contentPadding: EdgeInsets.zero,
+                    controlAffinity: ListTileControlAffinity.leading,
+                    title: const Text('افتكر كلمة السر'),
+                    subtitle: const Text('لازم عشان الإشعارات توصلك والتطبيق مقفول'),
                   ),
                   if (_error != null) ...[
                     const SizedBox(height: 16),

@@ -3,11 +3,26 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'screens/home_screen.dart';
 import 'screens/login_screen.dart';
+import 'services/background_check.dart';
+import 'services/credential_store.dart';
+import 'services/notifier.dart';
 import 'services/router_controller.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  final controller = RouterController();
+  final notifier = Notifier();
+  final background = BackgroundScheduler();
+  try {
+    await notifier.init();
+    await background.init();
+  } catch (_) {
+    // التطبيق يكمل عادي من غير إشعارات لو حصلت مشكلة.
+  }
+  final controller = RouterController(
+    notifier: notifier,
+    credentials: CredentialStore(),
+    background: background,
+  );
   await controller.load();
   runApp(RouterApp(controller: controller));
 }

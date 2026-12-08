@@ -6,12 +6,22 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../drivers/detect.dart';
 import '../drivers/router_driver.dart';
 import '../models/net_device.dart';
+import 'background_check.dart';
+import 'credential_store.dart';
+import 'notifier.dart';
 
 /// حالة الجهاز من وجهة نظر صاحب الشبكة.
 enum DeviceStatus { trusted, intruder, blocked }
 
 /// بيدير الاتصال بالراوتر، والأجهزة الموثوقة، واكتشاف الأجهزة الغريبة.
 class RouterController extends ChangeNotifier {
+  RouterController({this.notifier, this.credentials, this.background});
+
+  /// خدمات الموبايل (بتبقى null في الاختبارات).
+  final Notifier? notifier;
+  final CredentialStore? credentials;
+  final BackgroundScheduler? background;
+
   RouterDriver? _driver;
   SharedPreferences? _prefs;
   Timer? _timer;
@@ -23,6 +33,18 @@ class RouterController extends ChangeNotifier {
   bool autoBlock = false;
   int refreshSeconds = 30;
 
+  /// إشعار في شريط الإشعارات لما جهاز جديد يتصل.
+  bool notifyEnabled = false;
+
+  /// الفحص والتطبيق مقفول (أندرويد بس، ومحتاج كلمة السر محفوظة).
+  bool backgroundEnabled = false;
+  String? savedPassword;
+  bool get passwordSaved => savedPassword != null;
+  bool get backgroundSupported => background?.supported ?? false;
+
+  /// الأجهزة اللي اتبعت عنها إشعار قبل كده (عشان منكررش).
+  Set<String> notified = {};
+
   bool busy = false;
   String? error;
   DateTime? lastUpdate;
@@ -30,7 +52,6 @@ class RouterController extends ChangeNotifier {
   /// أجهزة غريبة جديدة ظهرت من آخر تحديث (للتنبيه).
   final StreamController<NetDevice> _newIntruders = StreamController.broadcast();
   Stream<NetDevice> get newIntruders => _newIntruders.stream;
-  final Set<String> _alerted = {};
 
   bool get connected => _driver != null;
   String get modelName => _driver?.modelName ?? '';
@@ -48,6 +69,10 @@ class RouterController extends ChangeNotifier {
     refreshSeconds = p.getInt('refreshSeconds') ?? 30;
     host = p.getString('host') ?? host;
     username = p.getString('username') ?? username;
+    notified = (p.getStringList('notified') ?? []).toSet();
+    notifyEnabled = p.getBool('notifyEnabled') ?? false;
+    backgroundEnabled = p.getBool('backgroundEnabled') ?? false;
+    savedPassword = await credentials?.read();
   }
 
   Future<void> _save() async {
@@ -60,16 +85,41 @@ class RouterController extends ChangeNotifier {
     await p.setInt('refreshSeconds', refreshSeconds);
     await p.setString('host', host);
     await p.setString('username', username);
+    await p.setStringList('notified', notified.toList());
+    await p.setBool('notifyEnabled', notifyEnabled);
+    await p.setBool('backgroundEnabled', backgroundEnabled);
   }
 
   // ------------------------------------------------------------ connection
 
-  Future<void> connect(String host, String username, String password) async {
+  Future<void> connect(String host, String username, String password,
+      {bool remember = false}) async {
     this.host = host.trim();
     this.username = username.trim();
     final driver = await detectRouter(this.host);
     await driver.login(this.username, password);
     _driver = driver;
+
+    if (remember) {
+      await credentials?.save(password);
+      savedPassword = password;
+    } else {
+      await credentials?.clear();
+      savedPassword = null;
+      if (backgroundEnabled) {
+        backgroundEnabled = false;
+        await background?.disable();
+      }
+    }
+    // أول مرة: نطلب إذن الإشعارات ونشغّلها.
+    if (notifier != null && !(_prefs?.containsKey('notifyEnabled') ?? true)) {
+      notifyEnabled = await notifier!.requestPermission();
+      // ولو كلمة السر محفوظة، نشغّل الفحص في الخلفية كمان.
+      if (notifyEnabled && passwordSaved && backgroundSupported) {
+        backgroundEnabled = true;
+        await background?.enable();
+      }
+    }
     await _save();
     await refresh();
     _startTimer();
@@ -100,6 +150,7 @@ class RouterController extends ChangeNotifier {
       blocked = results[1] as Set<String>;
       error = null;
       lastUpdate = DateTime.now();
+      await _prefs?.setInt('lastForegroundCheck', lastUpdate!.millisecondsSinceEpoch);
       await _handleIntruders();
     } on RouterException catch (e) {
       error = e.message;
@@ -114,15 +165,33 @@ class RouterController extends ChangeNotifier {
   Future<void> _handleIntruders() async {
     // أول مرة: مفيش أجهزة موثوقة لسه، فمنعتبرش حد غريب لحد ما المستخدم يحدد.
     if (trusted.isEmpty) return;
+    // الفحص في الخلفية ممكن يكون بعت إشعارات واحنا مقفولين.
+    await _prefs?.reload();
+    notified.addAll(_prefs?.getStringList('notified') ?? []);
+
+    var changed = false;
     for (final dev in devices.where((x) => x.online && statusOf(x) == DeviceStatus.intruder)) {
+      var didBlock = false;
       if (autoBlock) {
         try {
           await _driver!.block(dev.mac);
-          blocked.add(dev.mac);
-        } catch (_) {}
+          didBlock = true;
+        } catch (_) {
+          didBlock = (await _driver!.blockedMacs()).contains(dev.mac);
+        }
+        if (didBlock) blocked.add(dev.mac);
       }
-      if (_alerted.add(dev.mac)) _newIntruders.add(dev);
+      if (notified.add(dev.mac)) {
+        changed = true;
+        _newIntruders.add(dev);
+        if (notifyEnabled) {
+          try {
+            await notifier?.newDevice(dev, name: displayName(dev), blocked: didBlock);
+          } catch (_) {}
+        }
+      }
     }
+    if (changed) await _save();
   }
 
   // --------------------------------------------------------------- queries
@@ -173,7 +242,12 @@ class RouterController extends ChangeNotifier {
         await _save();
       });
 
-  Future<void> unblock(NetDevice d) => _run(() => _driver!.unblock(d.mac));
+  Future<void> unblock(NetDevice d) => _run(() async {
+        await _driver!.unblock(d.mac);
+        // لو رجع اتصل تاني وهو مش موثوق، نبعت إشعار جديد.
+        notified.remove(d.mac);
+        await _save();
+      });
 
   Future<void> trust(NetDevice d) async {
     trusted.add(d.mac);
@@ -183,7 +257,7 @@ class RouterController extends ChangeNotifier {
 
   Future<void> untrust(NetDevice d) async {
     trusted.remove(d.mac);
-    _alerted.remove(d.mac);
+    notified.remove(d.mac);
     await _save();
     notifyListeners();
   }
@@ -209,6 +283,34 @@ class RouterController extends ChangeNotifier {
     await _save();
     notifyListeners();
     if (v) await refresh();
+  }
+
+  /// بيرجع false لو المستخدم رفض إذن الإشعارات.
+  Future<bool> setNotifyEnabled(bool v) async {
+    if (v && !(await notifier?.requestPermission() ?? false)) {
+      notifyEnabled = false;
+      notifyListeners();
+      return false;
+    }
+    notifyEnabled = v;
+    if (!v && backgroundEnabled) {
+      backgroundEnabled = false;
+      await background?.disable();
+    }
+    await _save();
+    notifyListeners();
+    return true;
+  }
+
+  Future<void> setBackgroundEnabled(bool v) async {
+    backgroundEnabled = v && passwordSaved && notifyEnabled;
+    if (backgroundEnabled) {
+      await background?.enable();
+    } else {
+      await background?.disable();
+    }
+    await _save();
+    notifyListeners();
   }
 
   Future<void> setRefreshSeconds(int s) async {

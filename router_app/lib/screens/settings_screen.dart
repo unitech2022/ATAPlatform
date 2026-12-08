@@ -20,10 +20,36 @@ class SettingsScreen extends StatelessWidget {
               secondary: const Icon(Icons.shield),
               title: const Text('حظر تلقائي للأجهزة الغريبة'),
               subtitle: const Text(
-                  'أي جهاز مش متعلّم عليه "جهازي" هيتحظر أول ما يتصل (والتطبيق مفتوح)'),
+                  'أي جهاز مش متعلّم عليه "جهازي" هيتحظر أول ما التطبيق يشوفه'),
               value: c.autoBlock,
               onChanged: c.trusted.isEmpty ? null : c.setAutoBlock,
             ),
+            SwitchListTile(
+              secondary: const Icon(Icons.notifications_active_outlined),
+              title: const Text('إشعار لما جهاز جديد يتصل'),
+              subtitle: const Text('بيظهر في شريط الإشعارات بتاع الموبايل'),
+              value: c.notifyEnabled,
+              onChanged: (v) async {
+                final ok = await c.setNotifyEnabled(v);
+                if (!ok && context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+                      content: Text(
+                          'لازم تسمح للتطبيق بالإشعارات من إعدادات الموبايل')));
+                }
+              },
+            ),
+            if (c.backgroundSupported)
+              SwitchListTile(
+                secondary: const Icon(Icons.nightlight_outlined),
+                title: const Text('افحص والتطبيق مقفول'),
+                subtitle: Text(!c.passwordSaved
+                    ? 'لازم تعلّم على "افتكر كلمة السر" وانت بتسجل دخول'
+                    : 'كل 15 دقيقة تقريباً، والموبايل على واي فاي البيت'),
+                value: c.backgroundEnabled,
+                onChanged: c.passwordSaved && c.notifyEnabled
+                    ? c.setBackgroundEnabled
+                    : null,
+              ),
             ListTile(
               leading: const Icon(Icons.timer_outlined),
               title: const Text('التحديث كل'),
