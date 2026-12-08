@@ -1,0 +1,78 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:we_router_app/drivers/huawei_driver.dart';
+import 'package:we_router_app/drivers/router_driver.dart';
+
+/// سيرفر بيقلّد راوتر هواوي HG8145V5 عشان نختبر الكود من غير راوتر حقيقي.
+Future<HttpServer> fakeHuawei() async {
+  final blocked = <String>[];
+  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  server.listen((req) async {
+    final body = await utf8.decoder.bind(req).join();
+    final form = Uri.splitQueryString(body);
+    final cookie = req.headers.value('cookie') ?? '';
+    final loggedIn = cookie.contains('sid=abc');
+    final res = req.response;
+    final path = req.uri.path;
+    if (path == '/asp/GetRandCount.asp') {
+      res.write('﻿tok123');
+    } else if (path == '/login.cgi') {
+      if (form['UserName'] == 'admin' &&
+          form['PassWord'] == base64.encode(utf8.encode('secret')) &&
+          form['x.X_HW_Token'] == 'tok123') {
+        res.headers.add('set-cookie', 'Cookie=sid=abc:Language:english:id=1;path=/');
+      }
+      res.write('<script>window.location="/index.asp";</script>');
+    } else if (!loggedIn && path != '/') {
+      res.write('<form action="login.cgi">');
+    } else if (path == '/html/bbsp/common/GetLanUserDevInfo.asp') {
+      res.write(r'''var UserDevinfo = new Array(
+new USERDevice("InternetGatewayDevice\x2eLANDevice\x2e1\x2eX_HW_UserDev\x2e1","192\x2e168\x2e1\x2e5","a4\x3a5e\x3a60\x3a11\x3a22\x3a33","SSID1","DHCP","Phone","Online","WIFI","1\x3a20\x3a33","iPhone\x2dAhmed","",""),
+new USERDevice("InternetGatewayDevice\x2eLANDevice\x2e1\x2eX_HW_UserDev\x2e2","192\x2e168\x2e1\x2e9","00\x3a1a\x3a2b\x3a77\x3a88\x3a99","LAN1","DHCP","PC","Offline","ETH","--","DESKTOP\x2d1","",""),
+null);''');
+    } else if (path == '/html/bbsp/wlanmacfilter/wlanmacfilter.asp') {
+      res.write('<input type="hidden" name="onttoken" id="hwonttoken" value="act999">\n');
+      for (var i = 0; i < blocked.length; i++) {
+        res.write('new stMacFilter("InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.X_HW_WlanMacFilter.${i + 1}","${blocked[i]}"),\n');
+      }
+    } else if (path == '/addcfg.cgi') {
+      expect(form['x.X_HW_Token'], 'act999');
+      if (req.uri.queryParameters['x']!.contains('WLANConfiguration.1.')) {
+        blocked.add(form['x.SourceMACAddress']!);
+      }
+    } else if (path == '/del.cgi') {
+      blocked.removeWhere((m) => form.keys.any((k) => k.endsWith('MacFilter.${blocked.indexOf(m) + 1}')));
+    }
+    await res.close();
+  });
+  return server;
+}
+
+void main() {
+  test('login, list devices, block and unblock', () async {
+    final server = await fakeHuawei();
+    final d = HuaweiDriver('127.0.0.1:${server.port}');
+
+    await expectLater(d.login('admin', 'wrong'), throwsA(isA<RouterException>()));
+    await d.login('admin', 'secret');
+
+    final devices = await d.connectedDevices();
+    expect(devices.length, 2);
+    expect(devices[0].mac, 'A4:5E:60:11:22:33');
+    expect(devices[0].ip, '192.168.1.5');
+    expect(devices[0].hostName, 'iPhone-Ahmed');
+    expect(devices[0].online, isTrue);
+    expect(devices[1].online, isFalse);
+    expect(devices[1].hostName, 'DESKTOP-1');
+
+    expect(await d.blockedMacs(), isEmpty);
+    await d.block('a4-5e-60-11-22-33');
+    expect(await d.blockedMacs(), {'A4:5E:60:11:22:33'});
+    await d.unblock('A4:5E:60:11:22:33');
+    expect(await d.blockedMacs(), isEmpty);
+
+    await server.close(force: true);
+  });
+}

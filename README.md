@@ -3,6 +3,7 @@
 | Folder | Project | Stack |
 |---|---|---|
 | `mobile_app/` | Mobile app | Flutter |
+| `router_app/` | WE router control app (devices, block intruders) | Flutter |
 | `backend/` | Web APIs | ASP.NET Core (.NET 9) |
 | `website/` | Public website | React + Vite + TypeScript |
 | `dashboard/` | Admin dashboard | React + Vite + TypeScript |
